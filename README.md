@@ -182,7 +182,8 @@ GitHub の Releases（または Actions の成果物）から、次のどれか�
 | | psd・ai | 「開く」で外部アプリ | |
 | 音声 | mp3・flac・m4a・ogg | 情報の登録・**タグの書き換え** | |
 | | wav・aac | 情報の登録（索引のみ） | |
-| 動画 | mp4・mov・avi・mkv・webm・wmv | 情報の登録（索引のみ） | 再生は外部アプリ |
+| 動画 | mp4・mov・m4v | 情報の登録・**タグの書き換え** | 再生は外部アプリ |
+| | avi・mkv・webm・wmv | 情報の登録（索引のみ） | 再生は外部アプリ |
 | 圧縮 | zip・tar・tar.gz・gz・7z | 中身の表示・**展開**・圧縮（zip） | 7z は py7zr が必要 |
 | | rar | 中身の表示・展開 | unrar 本体と rarfile が必要（後述） |
 | プログラム | exe・msi・app・dmg・apk・ipa | 「開く」・情報 | |
@@ -348,4 +349,4 @@ Any extension can be registered; unlisted ones are grouped as "Other". The full 
 
 ## License
 
-Not specified yet. Add a LICENSE file before publishing.
+This project is released under the MIT License. See the [LICENSE](LICENSE) file.

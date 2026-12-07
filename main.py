@@ -154,7 +154,6 @@ def main(page: ft.Page):
     # 通知は画面の上の行に出す（ダイアログ・スナックバーは使わない）
     status = ft.Text(size=13, color=GREY)
     scan_text = ft.Text(size=13)
-    scan_state = {"cancel": None}
 
     def snack(msg, error=False):
         status.value = msg
@@ -204,14 +203,15 @@ def main(page: ft.Page):
             snack(busy_msg)
 
         def worker():
+            error = False
             try:
                 msg = work()
             except Exception as ex:  # noqa: BLE001 - 失敗理由をそのまま見せる
-                msg = t("op_failed", ex=ex)
+                msg, error = t("op_failed", ex=ex), True
 
             def done():
                 if show:
-                    snack(msg)
+                    snack(msg, error=error)
                 refresh_all()
 
             page.run_thread(done)
@@ -265,6 +265,9 @@ def main(page: ft.Page):
     summary = ft.Text(size=13)
     sel_text = ft.Text(size=12, color=GREY)
     results = ft.ListView(expand=True, spacing=4)
+    search_state = {"flt": None, "shown": 0, "stats": {"n": 0, "missing": 0}}
+    more_btn = ft.TextButton(t("load_more"), icon=ft.Icons.EXPAND_MORE, visible=False,
+                             on_click=lambda _: load_more())
     bulk_tag = ft.TextField(label=t("tag_name"), width=200)
 
     def filter_count():
@@ -398,20 +401,52 @@ def main(page: ft.Page):
             on_click=lambda _, i=fid: show_detail(i),
         )
 
-    def run_search(_=None):
+    def show_summary():
+        st, shown = search_state["stats"], search_state["shown"]
+        if st["n"] == 0:
+            summary.value = t("no_match_check")
+        else:
+            summary.value = t("search_summary", n=st["n"], m=st["missing"])
+            if st["n"] > shown:
+                summary.value += "  " + t("showing_first", n=shown)
+        more_btn.visible = st["n"] > shown
+
+    def prune_filters():
+        """削除済みの端末・場所・タグを絞り込み条件から外す（残ったままだと0件の原因が分からなくなる）。"""
+        live = {
+            "devs": {str(d["id"]) for d in db.devices()},
+            "locs": {str(lc["id"]) for lc in db.locations()},
+            "tags": {str(tg["id"]) for tg in db.all_tags()},
+        }
+        for key, ids in live.items():
+            filt[key] = [x for x in filt[key] if x in ids]
+
+    def reload_results():
+        """今の絞り込みで一覧の先頭から読み直す。選択は消さない（一覧の同期用）。"""
+        prune_filters()
         flt = parse_filter()
         if flt is None:
             return
-        rows = db.search(flt, limit=SEARCH_LIMIT)
-        stats = db.count(flt)
-        if stats["n"] == 0:
-            summary.value = t("no_match_check")
-        else:
-            summary.value = t("search_summary", n=stats["n"], m=stats["missing"])
-            if stats["n"] > len(rows):
-                summary.value += "  " + t("showing_first", n=len(rows))
+        rows = db.search(flt, limit=SEARCH_LIMIT, offset=0)
+        search_state.update(flt=flt, shown=len(rows), stats=db.count(flt))
+        show_summary()
         results.controls = [file_row(r) for r in rows] or [ft.Text(t("no_results"))]
         update_selection_text()
+        page.update()
+
+    def run_search(_=None):
+        # 検索し直したら選択を空にする（画面に見えていない項目を一括操作の対象にしないため）
+        selected.clear()
+        reload_results()
+
+    def load_more(_=None):
+        flt = search_state["flt"]
+        if flt is None:
+            return
+        rows = db.search(flt, limit=SEARCH_LIMIT, offset=search_state["shown"])
+        search_state["shown"] += len(rows)
+        results.controls.extend(file_row(r) for r in rows)
+        show_summary()
         page.update()
 
     def bulk_add_tag(_=None):
@@ -433,24 +468,26 @@ def main(page: ft.Page):
         flt = parse_filter()
         if flt is None:
             return
-        rows = db.search(flt, limit=1000000)
-        if not rows:
+        if db.count(flt)["n"] == 0:
             snack(t("no_results"))
             return
 
         def write(path):
             if not path.lower().endswith(".csv"):
                 path += ".csv"
-            try:
+
+            def work():
+                # 件数が多いと時間がかかるため、画面を止めないようにバックグラウンドで行う
+                rows = db.search(flt, limit=1000000)
                 with open(path, "w", newline="", encoding="utf-8-sig") as fh:
                     w = csv.writer(fh)
                     w.writerow(["name", "path", "device", "location", "category", "ext", "size", "modified", "tags", "memo"])
                     for r in rows:
                         w.writerow([r["name"], r["path"], short_device(r), r["location_name"], r["category"], r["ext"],
                                     r["size"], fmt_time(r["mtime"]), r.get("tags") or "", r["memo"]])
-                snack(t("exported", n=len(rows), path=path))
-            except OSError as ex:
-                snack(t("op_failed", ex=ex))
+                return t("exported", n=len(rows), path=path)
+
+            run_bg(work, t("exporting"))
 
         save_callback["fn"] = write
         save_picker.save_file(file_name="file_hub_search.csv")
@@ -464,7 +501,7 @@ def main(page: ft.Page):
         ft.Row([
             ft.ElevatedButton(t("export_csv"), icon=ft.Icons.DOWNLOAD, on_click=export_csv),
         ], wrap=True),
-        summary,
+        ft.Row([summary, more_btn], wrap=True, spacing=8),
         ft.Row([sel_text, bulk_tag, ft.ElevatedButton(t("add_tag_selected"), on_click=bulk_add_tag),
                 ft.ElevatedButton(t("compress_selected"), icon=ft.Icons.FOLDER_ZIP,
                                   on_click=lambda _: compress_ids(list(selected))),
@@ -1300,9 +1337,14 @@ def main(page: ft.Page):
 
         ask_text(t("rename"), t("tag_name"), tg["name"], do)
 
-    def delete_tag(tid):
-        db.delete_tag(tid)
-        refresh_all()
+    def delete_tag(tg):
+        def do():
+            db.delete_tag(tg["id"])
+            show_tabs()
+            refresh_all()
+            snack(t("tag_deleted"))
+
+        confirm_page(t("confirm"), t("tag_delete_confirm", name=tg["name"], n=tg["n"]), t("delete"), do)
 
     def refresh_tags():
         rows = db.all_tags()
@@ -1315,7 +1357,7 @@ def main(page: ft.Page):
                 ft.IconButton(icon=ft.Icons.EDIT, tooltip=t("rename"),
                               on_click=lambda _, g=tg: rename_tag(g)),
                 ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, tooltip=t("delete"),
-                              on_click=lambda _, i=tg["id"]: delete_tag(i)),
+                              on_click=lambda _, g=tg: delete_tag(g)),
             ]) for tg in rows
         ] or [ft.Text(t("no_tags"))]
 
@@ -1336,33 +1378,34 @@ def main(page: ft.Page):
     page.overlay.append(file_picker)
 
     def export_all_data(_=None):
-        data = transfer.export_all(db)
-
         def write(path):
             if not path.lower().endswith(".json"):
                 path += ".json"
-            try:
+
+            def work():
+                data = transfer.export_all(db)
                 with open(path, "w", encoding="utf-8") as fh:
                     json.dump(data, fh, ensure_ascii=False)
-                snack(t("export_done", n=len(data["files"]), path=path))
-            except OSError as ex:
-                snack(t("op_failed", ex=ex), error=True)
+                return t("export_done", n=len(data["files"]), path=path)
+
+            run_bg(work, t("exporting"))
 
         save_callback["fn"] = write
         save_picker.save_file(file_name="filehub-export.json")
 
     def do_import(path):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            counts = transfer.import_all(db, data, CUR_FP, here_id)
-        except Exception as ex:  # noqa: BLE001 - 読めない・違うファイルなどを分かりやすく伝える
-            show_tabs()
-            snack(t("import_failed", ex=ex), error=True)
-            return
         show_tabs()
-        refresh_all()
-        snack(t("import_done", **counts))
+
+        def work():
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                counts = transfer.import_all(db, data, CUR_FP, here_id)
+            except Exception as ex:  # noqa: BLE001 - 読めない・違うファイルなどを分かりやすく伝える
+                raise ValueError(t("import_failed", ex=ex)) from ex
+            return t("import_done", **counts)
+
+        run_bg(work, t("importing"))
 
     def import_data(_=None):
         def got(path):
@@ -1481,9 +1524,10 @@ def main(page: ft.Page):
     def refresh_all():
         refresh_locations()
         refresh_tags()
+        prune_filters()
         update_filter_label()
         if results.controls:
-            run_search()
+            reload_results()
         page.update()
 
     tabs = ft.Tabs(selected_index=0, expand=True, tabs=[

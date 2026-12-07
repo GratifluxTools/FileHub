@@ -89,6 +89,9 @@ class Database:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        # WAL：スキャン（書き込み）中も検索（読み取り）が止まらないようにする
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.executescript(SCHEMA)
         self._migrate()
         self._conn.commit()
@@ -100,6 +103,11 @@ class Database:
             self._conn.execute("ALTER TABLE locations ADD COLUMN device_id INTEGER")
         if "mode" not in cols:
             self._conn.execute("ALTER TABLE locations ADD COLUMN mode TEXT NOT NULL DEFAULT 'scan'")
+        # 絞り込みで使う列の索引（索引件数が増えても検索が遅くならないように）
+        self._conn.executescript("""
+            CREATE INDEX IF NOT EXISTS idx_files_location_missing ON files(location_id, missing);
+            CREATE INDEX IF NOT EXISTS idx_locations_device ON locations(device_id);
+        """)
 
     # ---- 低レベル ----
     def _rows(self, sql, args=()):
