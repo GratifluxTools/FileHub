@@ -82,7 +82,7 @@ def is_app_file(path: str, name: str) -> bool:
 
 
 # 名前だけで FileHub のものと分かるファイル（フォルダが消えた後の索引の残りも、これで外せる）
-APP_ONLY_NAMES = {"file_hub.exe", DATA_MARKER, "flutter_windows.dll", "libflutter_linux_gtk.so"}
+APP_ONLY_NAMES = {"file_hub.exe", DATA_MARKER}
 
 
 def is_app_relpath(relpath: str, name: str) -> bool:
@@ -107,8 +107,9 @@ def _ancestor_is_app(root: str, relpath: str, cache: dict) -> bool:
     return False
 
 
-def record_is_app(root, relpath: str, name: str, ext: str, cache: dict = None) -> bool:
-    """索引の1件が FileHub 自身のものか。root が None（手入力の場所）なら、名前だけで判定する。"""
+def record_is_app(root, relpath: str, name: str, ext: str, cache: dict = None, deep: bool = True) -> bool:
+    """索引の1件が FileHub 自身のものか。root が None（手入力の場所）なら、名前だけで判定する。
+    deep=False のときは、zip・json の中身を読まない（起動時・スキャン後の軽い確認に使う）。"""
     cache = {} if cache is None else cache
     if is_app_relpath(relpath, name):
         return True
@@ -116,20 +117,20 @@ def record_is_app(root, relpath: str, name: str, ext: str, cache: dict = None) -
         return False
     if _ancestor_is_app(root, relpath, cache):
         return True
-    if ext in ("json", "zip"):
+    if deep and ext in ("json", "zip"):
         path = os.path.join(root, *relpath.split("/"))
         if os.path.isfile(path) and is_app_file(path, name):
             return True
     return False
 
 
-def find_app_records(rows) -> list:
+def find_app_records(rows, deep: bool = True) -> list:
     """索引の行（id, root, mode, relpath, name, ext）から、FileHub 自身のものの id を集める。"""
     cache = {}
     ids = []
     for r in rows:
         root = r["root"] if r["mode"] == "scan" else None
-        if record_is_app(root, r["relpath"], r["name"], r["ext"], cache):
+        if record_is_app(root, r["relpath"], r["name"], r["ext"], cache, deep=deep):
             ids.append(r["id"])
     return ids
 

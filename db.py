@@ -3,6 +3,7 @@
 - devices   : 親デバイス（このPC・他のPC・Google Drive など）
 - locations : ファイルがある場所。mode が 'scan'（フォルダを走査）か 'manual'（手入力の一覧）
 """
+import contextlib
 import json
 import os
 import sqlite3
@@ -86,15 +87,13 @@ def escape_like(text: str) -> str:
 class Database:
     def __init__(self, path: str):
         self._lock = threading.RLock()
+        self._defer = 0
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
-        # WAL：スキャン（書き込み）中も検索（読み取り）が止まらないようにする
-        self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.executescript(SCHEMA)
         self._migrate()
-        self._conn.commit()
+        self._maybe_commit()
 
     def _migrate(self):
         """0.1.x の索引（devices などが無い）を新しい形に合わせる。"""
@@ -103,13 +102,24 @@ class Database:
             self._conn.execute("ALTER TABLE locations ADD COLUMN device_id INTEGER")
         if "mode" not in cols:
             self._conn.execute("ALTER TABLE locations ADD COLUMN mode TEXT NOT NULL DEFAULT 'scan'")
-        # 絞り込みで使う列の索引（索引件数が増えても検索が遅くならないように）
-        self._conn.executescript("""
-            CREATE INDEX IF NOT EXISTS idx_files_location_missing ON files(location_id, missing);
-            CREATE INDEX IF NOT EXISTS idx_locations_device ON locations(device_id);
-        """)
 
     # ---- 低レベル ----
+    def _maybe_commit(self):
+        if not self._defer:
+            self._conn.commit()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """まとめて書き込む（途中で失敗したら、まとめて取り消される）。"""
+        with self._lock:
+            self._defer += 1
+            try:
+                yield self
+            finally:
+                self._defer -= 1
+                if self._defer == 0:
+                    self._conn.commit()
+
     def _rows(self, sql, args=()):
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, args).fetchall()]
@@ -121,13 +131,13 @@ class Database:
     def _run(self, sql, args=()):
         with self._lock:
             cur = self._conn.execute(sql, args)
-            self._conn.commit()
+            self._maybe_commit()
             return cur.lastrowid
 
     def _many(self, sql, seq):
         with self._lock:
             self._conn.executemany(sql, seq)
-            self._conn.commit()
+            self._maybe_commit()
 
     # ---- デバイス ----
     def devices(self):
@@ -154,7 +164,7 @@ class Database:
         with self._lock:
             self._conn.execute("DELETE FROM locations WHERE device_id = ?", (did,))
             self._conn.execute("DELETE FROM devices WHERE id = ?", (did,))
-            self._conn.commit()
+            self._maybe_commit()
 
     def ensure_current_device(self, name, dtype, fingerprint):
         """このPCのデバイスを用意する。紐付けの無い場所は、このPCのものとして扱う。"""
@@ -168,7 +178,7 @@ class Database:
                     (name, dtype, "", fingerprint, time.time()))
                 did = cur.lastrowid
             self._conn.execute("UPDATE locations SET device_id = ? WHERE device_id IS NULL", (did,))
-            self._conn.commit()
+            self._maybe_commit()
             return did
 
     # ---- 場所（ロケーション） ----
@@ -270,7 +280,7 @@ class Database:
                 """UPDATE files SET location_id=?, relpath=?, name=?, ext=?, category=?,
                    size=?, mtime=?, missing=0 WHERE id=?""",
                 (loc_id, relpath, name, ext, category, size, mtime, fid))
-            self._conn.commit()
+            self._maybe_commit()
 
     def set_memo(self, fid, memo):
         self._run("UPDATE files SET memo = ? WHERE id = ?", (memo, fid))
@@ -316,7 +326,7 @@ class Database:
                      media = CASE WHEN excluded.media <> '{}' THEN excluded.media ELSE files.media END""",
                 (loc_id, f["relpath"], f["name"], f["ext"], f["category"], f["size"], f["mtime"],
                  f.get("missing") or 0, f.get("memo") or "", f.get("media") or "{}", f.get("scanned_at") or 0))
-            self._conn.commit()
+            self._maybe_commit()
             row = self._conn.execute("SELECT id FROM files WHERE location_id = ? AND relpath = ?",
                                      (loc_id, f["relpath"])).fetchone()
             return row["id"]
@@ -324,7 +334,7 @@ class Database:
     def ensure_tag(self, name):
         with self._lock:
             self._conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,))
-            self._conn.commit()
+            self._maybe_commit()
             return self._conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()[0]
 
     def attach_tag(self, fid, tid):
@@ -435,7 +445,7 @@ class Database:
             self._conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,))
             tid = self._conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()[0]
             self._conn.execute("INSERT OR IGNORE INTO file_tags(file_id, tag_id) VALUES (?,?)", (fid, tid))
-            self._conn.commit()
+            self._maybe_commit()
 
     def remove_tag(self, fid, tid):
         self._run("DELETE FROM file_tags WHERE file_id = ? AND tag_id = ?", (fid, tid))

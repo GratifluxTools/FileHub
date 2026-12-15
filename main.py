@@ -154,6 +154,7 @@ def main(page: ft.Page):
     # 通知は画面の上の行に出す（ダイアログ・スナックバーは使わない）
     status = ft.Text(size=13, color=GREY)
     scan_text = ft.Text(size=13)
+    scan_state = {"cancel": None}
 
     def snack(msg, error=False):
         status.value = msg
@@ -203,15 +204,14 @@ def main(page: ft.Page):
             snack(busy_msg)
 
         def worker():
-            error = False
             try:
                 msg = work()
             except Exception as ex:  # noqa: BLE001 - 失敗理由をそのまま見せる
-                msg, error = t("op_failed", ex=ex), True
+                msg = t("op_failed", ex=ex)
 
             def done():
                 if show:
-                    snack(msg, error=error)
+                    snack(msg)
                 refresh_all()
 
             page.run_thread(done)
@@ -242,7 +242,12 @@ def main(page: ft.Page):
     # ---------- 画面の切り替え ----------
     body = ft.Container(expand=True)
 
+    dirty = {"v": False}  # 詳細画面を開いたら、戻るときに一覧を読み直す（変更が反映されるように）
+
     def show_tabs(_=None):
+        if dirty["v"]:
+            dirty["v"] = False
+            refresh_all()
         body.content = tabs
         page.update()
 
@@ -265,9 +270,6 @@ def main(page: ft.Page):
     summary = ft.Text(size=13)
     sel_text = ft.Text(size=12, color=GREY)
     results = ft.ListView(expand=True, spacing=4)
-    search_state = {"flt": None, "shown": 0, "stats": {"n": 0, "missing": 0}}
-    more_btn = ft.TextButton(t("load_more"), icon=ft.Icons.EXPAND_MORE, visible=False,
-                             on_click=lambda _: load_more())
     bulk_tag = ft.TextField(label=t("tag_name"), width=200)
 
     def filter_count():
@@ -349,6 +351,16 @@ def main(page: ft.Page):
         f_tags_any = ft.Checkbox(label=t("tags_any"), value=filt["tags_any"])
 
         def apply(_=None):
+            try:
+                for v in (f_min.value, f_max.value):
+                    if (v or "").strip():
+                        float(v)
+                for v in (f_from.value, f_to.value):
+                    if (v or "").strip():
+                        parse_date(v)
+            except ValueError:
+                snack(t("invalid_input"), error=True)
+                return
             filt.update(cat=f_cat.value or "", devs=[], locs=sorted(loc_sel, key=int),
                         tags=sorted(tag_sel, key=int), tags_any=bool(f_tags_any.value),
                         ext=f_ext.value or "", min=f_min.value or "", max=f_max.value or "",
@@ -374,6 +386,7 @@ def main(page: ft.Page):
 
     def update_selection_text():
         sel_text.value = t("selected_count", n=len(selected))
+        bulk_box.visible = bool(selected)
 
     def toggle_select(fid, on):
         if on:
@@ -401,58 +414,32 @@ def main(page: ft.Page):
             on_click=lambda _, i=fid: show_detail(i),
         )
 
-    def show_summary():
-        st, shown = search_state["stats"], search_state["shown"]
-        if st["n"] == 0:
-            summary.value = t("no_match_check")
-        else:
-            summary.value = t("search_summary", n=st["n"], m=st["missing"])
-            if st["n"] > shown:
-                summary.value += "  " + t("showing_first", n=shown)
-        more_btn.visible = st["n"] > shown
+    last_ids = []  # 最後の検索で表示した件（「表示中をすべて選択」に使う）
 
-    def prune_filters():
-        """削除済みの端末・場所・タグを絞り込み条件から外す（残ったままだと0件の原因が分からなくなる）。"""
-        live = {
-            "devs": {str(d["id"]) for d in db.devices()},
-            "locs": {str(lc["id"]) for lc in db.locations()},
-            "tags": {str(tg["id"]) for tg in db.all_tags()},
-        }
-        for key, ids in live.items():
-            filt[key] = [x for x in filt[key] if x in ids]
-
-    def reload_results():
-        """今の絞り込みで一覧の先頭から読み直す。選択は消さない（一覧の同期用）。"""
-        prune_filters()
+    def run_search(_=None):
         flt = parse_filter()
         if flt is None:
             return
-        rows = db.search(flt, limit=SEARCH_LIMIT, offset=0)
-        search_state.update(flt=flt, shown=len(rows), stats=db.count(flt))
-        show_summary()
+        rows = db.search(flt, limit=SEARCH_LIMIT)
+        last_ids[:] = [r["id"] for r in rows]
+        stats = db.count(flt)
+        if stats["n"] == 0:
+            summary.value = t("no_match_check")
+        else:
+            summary.value = t("search_summary", n=stats["n"], m=stats["missing"])
+            if stats["n"] > len(rows):
+                summary.value += "  " + t("showing_first", n=len(rows))
         results.controls = [file_row(r) for r in rows] or [ft.Text(t("no_results"))]
         update_selection_text()
         page.update()
 
-    def run_search(_=None):
-        # 検索し直したら選択を空にする（画面に見えていない項目を一括操作の対象にしないため）
-        selected.clear()
-        reload_results()
-
-    def load_more(_=None):
-        flt = search_state["flt"]
-        if flt is None:
-            return
-        rows = db.search(flt, limit=SEARCH_LIMIT, offset=search_state["shown"])
-        search_state["shown"] += len(rows)
-        results.controls.extend(file_row(r) for r in rows)
-        show_summary()
-        page.update()
-
     def bulk_add_tag(_=None):
         name = (bulk_tag.value or "").strip()
-        if not name or not selected:
-            snack(t("nothing_selected"))
+        if not name:
+            snack(t("enter_tag_name"), error=True)
+            return
+        if not selected:
+            snack(t("nothing_selected"), error=True)
             return
         for fid in list(selected):
             db.add_tag(fid, name)
@@ -468,29 +455,37 @@ def main(page: ft.Page):
         flt = parse_filter()
         if flt is None:
             return
-        if db.count(flt)["n"] == 0:
+        rows = db.search(flt, limit=1000000)
+        if not rows:
             snack(t("no_results"))
             return
 
         def write(path):
             if not path.lower().endswith(".csv"):
                 path += ".csv"
-
-            def work():
-                # 件数が多いと時間がかかるため、画面を止めないようにバックグラウンドで行う
-                rows = db.search(flt, limit=1000000)
+            try:
                 with open(path, "w", newline="", encoding="utf-8-sig") as fh:
                     w = csv.writer(fh)
                     w.writerow(["name", "path", "device", "location", "category", "ext", "size", "modified", "tags", "memo"])
                     for r in rows:
                         w.writerow([r["name"], r["path"], short_device(r), r["location_name"], r["category"], r["ext"],
                                     r["size"], fmt_time(r["mtime"]), r.get("tags") or "", r["memo"]])
-                return t("exported", n=len(rows), path=path)
-
-            run_bg(work, t("exporting"))
+                snack(t("exported", n=len(rows), path=path))
+            except OSError as ex:
+                snack(t("op_failed", ex=ex), error=True)
 
         save_callback["fn"] = write
         save_picker.save_file(file_name="file_hub_search.csv")
+
+    def select_all_shown(_=None):
+        selected.update(last_ids)
+        run_search()
+
+    bulk_box = ft.Row([sel_text, bulk_tag, ft.ElevatedButton(t("add_tag_selected"), on_click=bulk_add_tag),
+                ft.ElevatedButton(t("compress_selected"), icon=ft.Icons.FOLDER_ZIP,
+                                  on_click=lambda _: compress_ids(list(selected))),
+                ft.ElevatedButton(t("select_all_shown"), icon=ft.Icons.SELECT_ALL, on_click=select_all_shown),
+                ft.TextButton(t("clear_selection"), on_click=bulk_clear_selection)], wrap=True, visible=False)
 
     search_view = ft.Column(expand=True, spacing=6, controls=[
         ft.Row([f_text,
@@ -501,11 +496,8 @@ def main(page: ft.Page):
         ft.Row([
             ft.ElevatedButton(t("export_csv"), icon=ft.Icons.DOWNLOAD, on_click=export_csv),
         ], wrap=True),
-        ft.Row([summary, more_btn], wrap=True, spacing=8),
-        ft.Row([sel_text, bulk_tag, ft.ElevatedButton(t("add_tag_selected"), on_click=bulk_add_tag),
-                ft.ElevatedButton(t("compress_selected"), icon=ft.Icons.FOLDER_ZIP,
-                                  on_click=lambda _: compress_ids(list(selected))),
-                ft.TextButton(t("clear_selection"), on_click=bulk_clear_selection)], wrap=True),
+        summary,
+        bulk_box,
         ft.Container(content=results, expand=True),
     ])
 
@@ -528,7 +520,7 @@ def main(page: ft.Page):
         recs = [db.get_file(i) for i in ids]
         recs = [r for r in recs if r and os.path.exists(r["path"])]
         if not recs:
-            snack(t("nothing_to_compress"))
+            snack(t("nothing_to_compress"), error=True)
             return
         folder = os.path.dirname(recs[0]["path"])
         dest = unique_path(os.path.join(folder, f"archive-{datetime.now():%Y%m%d-%H%M%S}.zip"))
@@ -551,9 +543,10 @@ def main(page: ft.Page):
 
     # ---------- 詳細画面 ----------
     def show_detail(fid, _=None):
+        dirty["v"] = True
         rec = db.get_file(fid)
         if rec is None:
-            snack(t("not_found"))
+            snack(t("not_found"), error=True)
             return
         path = rec["path"]
         manual = rec["location_mode"] == "manual"
@@ -582,13 +575,13 @@ def main(page: ft.Page):
             try:
                 open_path(path)
             except OSError as ex:
-                snack(t("op_failed", ex=ex))
+                snack(t("op_failed", ex=ex), error=True)
 
         def run_reveal(_):
             try:
                 reveal(path)
             except OSError as ex:
-                snack(t("op_failed", ex=ex))
+                snack(t("op_failed", ex=ex), error=True)
 
         actions = ft.Row(wrap=True, spacing=6, controls=[
             ft.ElevatedButton(t("open"), icon=ft.Icons.OPEN_IN_NEW, disabled=not exists, on_click=run_open),
@@ -639,10 +632,10 @@ def main(page: ft.Page):
                 try:
                     write_text(path, field.value or "", enc)
                 except UnicodeEncodeError:
-                    snack(t("save_encoding_failed", enc=enc))
+                    snack(t("save_encoding_failed", enc=enc), error=True)
                     return
                 except OSError as ex:
-                    snack(t("save_failed", ex=ex))
+                    snack(t("save_failed", ex=ex), error=True)
                     return
                 index_abs(db, path)
                 snack(t("saved"))
@@ -652,7 +645,7 @@ def main(page: ft.Page):
             if truncated:
                 controls.append(ft.Text(t("too_large_readonly"), size=12, color=GREY))
             else:
-                controls.append(ft.ElevatedButton(t("save"), icon=ft.Icons.SAVE, on_click=save))
+                controls.append(ft.ElevatedButton(t("save_text"), icon=ft.Icons.SAVE, on_click=save))
             return section(t("preview_edit"), *controls)
         if ext in OFFICE_TEXT:
             try:
@@ -686,7 +679,7 @@ def main(page: ft.Page):
             except Exception as ex:  # noqa: BLE001
                 if tmp and os.path.exists(tmp):
                     os.remove(tmp)
-                snack(t("op_failed", ex=ex))
+                snack(t("op_failed", ex=ex), error=True)
                 return
             fid = index_abs(db, result)
             snack(t("image_saved"))
@@ -696,10 +689,10 @@ def main(page: ft.Page):
             try:
                 n = int(max_px.value or 0)
             except ValueError:
-                snack(t("invalid_input"))
+                snack(t("invalid_input"), error=True)
                 return
             if n < 16:
-                snack(t("invalid_input"))
+                snack(t("invalid_input"), error=True)
                 return
             run("resize", max_side=n)
 
@@ -716,7 +709,7 @@ def main(page: ft.Page):
             try:
                 names = list_archive(path)
             except Exception as ex:  # noqa: BLE001 - rar 等はライブラリ固有の例外を出す
-                snack(t("archive_failed", ex=ex))
+                snack(t("archive_failed", ex=ex), error=True)
                 return
             items = [ft.Text(n, size=12, selectable=True) for n in names[:300]]
             if len(names) > 300:
@@ -763,9 +756,9 @@ def main(page: ft.Page):
                     unsupported = write_tags(path, data)
                     index_abs(db, path)
                 except Exception as ex:  # noqa: BLE001
-                    snack(t("media_write_failed", ex=ex))
+                    snack(t("media_write_failed", ex=ex), error=True)
                     return
-            db.set_media(fid, data)
+            db.set_media(fid, data if any(data.values()) else {})
             if unsupported:
                 names = ", ".join(t("field_" + k) for k in unsupported)
                 snack(t("media_partial", fields=names))
@@ -849,21 +842,22 @@ def main(page: ft.Page):
             db.set_memo(fid, memo.value or "")
             snack(t("saved"))
 
-        return section(t("memo"), memo, ft.ElevatedButton(t("save"), icon=ft.Icons.SAVE, on_click=save))
+        return section(t("memo"), memo, ft.ElevatedButton(t("save_memo"), icon=ft.Icons.SAVE, on_click=save))
 
     def rename_action(rec):
         def do(new_name):
             if any(c in new_name for c in '/\\') or new_name in (".", ".."):
-                snack(t("name_invalid"))
+                snack(t("name_invalid"), error=True)
                 return
             new_path = os.path.join(os.path.dirname(rec["path"]), new_name)
-            if os.path.exists(new_path):
-                snack(t("already_exists"))
+            same_file = os.path.normcase(new_path) == os.path.normcase(rec["path"])
+            if os.path.exists(new_path) and not same_file:
+                snack(t("already_exists"), error=True)
                 return
             try:
                 os.rename(rec["path"], new_path)
             except OSError as ex:
-                snack(t("op_failed", ex=ex))
+                snack(t("op_failed", ex=ex), error=True)
                 return
             relocate_record(db, rec["id"], new_path)
             snack(t("renamed"))
@@ -875,12 +869,12 @@ def main(page: ft.Page):
         def got(dest_dir):
             new_path = os.path.join(dest_dir, rec["name"])
             if os.path.exists(new_path):
-                snack(t("already_exists"))
+                snack(t("already_exists"), error=True)
                 return
             try:
                 shutil.move(rec["path"], new_path)
             except OSError as ex:
-                snack(t("op_failed", ex=ex))
+                snack(t("op_failed", ex=ex), error=True)
                 return
             kept = relocate_record(db, rec["id"], new_path)
             if kept is None:
@@ -944,32 +938,39 @@ def main(page: ft.Page):
             page.update()
 
         def worker():
-            total, cancelled = 0, False
-            for lid in loc_ids:
-                loc = db.location(lid)
-                if loc is None or loc["mode"] != "scan" or not os.path.isdir(loc["root"]):
-                    continue
-                last = [0.0]
+            total, cancelled, failure = 0, False, None
+            try:
+                for lid in loc_ids:
+                    loc = db.location(lid)
+                    if loc is None or loc["mode"] != "scan" or not os.path.isdir(loc["root"]):
+                        continue
+                    last = [0.0]
 
-                def progress(n, _current, name=loc["name"]):
-                    now = time.time()
-                    if now - last[0] < PROGRESS_INTERVAL:
-                        return
-                    last[0] = now
-                    page.run_thread(lambda nm=name, c=n: set_status(nm, c))
+                    def progress(n, _current, name=loc["name"]):
+                        now = time.time()
+                        if now - last[0] < PROGRESS_INTERVAL:
+                            return
+                        last[0] = now
+                        page.run_thread(lambda nm=name, c=n: set_status(nm, c))
 
-                result = scan_location(db, loc, opts, cancel_ev, on_progress=progress)
-                if result is None:
-                    cancelled = True
-                    break
-                total += result
-            scan_state["cancel"] = None
+                    result = scan_location(db, loc, opts, cancel_ev, on_progress=progress)
+                    if result is None:
+                        cancelled = True
+                        break
+                    total += result
+            except Exception as ex:  # noqa: BLE001 - 失敗しても画面を固まらせない
+                failure = ex
+            finally:
+                scan_state["cancel"] = None
 
             def done():
                 scan_bar.visible = False
-                snack(t("scan_cancelled") if cancelled else t("scan_done", n=total))
+                if failure is not None:
+                    snack(t("op_failed", ex=failure), error=True)
+                else:
+                    snack(t("scan_cancelled") if cancelled else t("scan_done", n=total))
                 refresh_all()
-                run_bg(purge_work, show=False)  # スキャン後は通知を出さない
+                run_bg(lambda: purge_work(False), show=False)  # スキャン後は通知を出さない
 
             page.run_thread(done)
 
@@ -987,10 +988,10 @@ def main(page: ft.Page):
         if existing:
             return existing["id"]
         if not is_allowed_root(path):
-            snack(t("outside_home"))
+            snack(t("outside_home"), error=True)
             return None
         if db.find_overlap(path):
-            snack(t("overlap"))
+            snack(t("overlap"), error=True)
             return None
         name = os.path.basename(os.path.normpath(path)) or path
         return db.add_location(name, path, kind or detect_kind(path), device_id, "scan")
@@ -1001,10 +1002,10 @@ def main(page: ft.Page):
                 snack(t("app_folder_refused"), error=True)
                 return
             if not is_allowed_root(path):
-                snack(t("outside_home"))
+                snack(t("outside_home"), error=True)
                 return
             if db.find_overlap(path, exclude_id=lid):
-                snack(t("overlap"))
+                snack(t("overlap"), error=True)
                 return
             db.update_location(lid, root=path)
             snack(t("relinked"))
@@ -1017,6 +1018,9 @@ def main(page: ft.Page):
                  lambda name: (db.update_location(loc["id"], name=name), show_tabs(), refresh_all()))
 
     def delete_location(lid):
+        if scan_state["cancel"] is not None:
+            snack(t("scan_running"), error=True)
+            return
         loc = db.location(lid)
         if loc is None:
             return
@@ -1087,7 +1091,7 @@ def main(page: ft.Page):
 
         def ok(_):
             if not (name_tf.value or "").strip():
-                snack(t("invalid_input"))
+                snack(t("invalid_input"), error=True)
                 return
             on_ok((name_tf.value or "").strip(), (acc_tf.value or "").strip(), type_dd.value or "other")
             go_back()
@@ -1113,6 +1117,9 @@ def main(page: ft.Page):
         device_form(t("edit_device"), d["name"], d["account"], d["dtype"], False, on_ok)
 
     def delete_device(d):
+        if scan_state["cancel"] is not None:
+            snack(t("scan_running"), error=True)
+            return
         if d["fingerprint"] == CUR_FP:
             snack(t("cannot_delete_current"), error=True)
             return
@@ -1127,8 +1134,8 @@ def main(page: ft.Page):
         confirm_page(t("confirm"), t("delete_device_confirm", name=d["name"]), t("delete"), do)
 
     # ---------- FileHub 自身のファイルの整理 ----------
-    def purge_work():
-        ids = find_app_records(db.all_file_rows())
+    def purge_work(deep=True):
+        ids = find_app_records(db.all_file_rows(), deep=deep)
         db.delete_files(ids)
         return t("purged", n=len(ids))
 
@@ -1200,9 +1207,15 @@ def main(page: ft.Page):
     def tree_panel(roots):
         opts = make_scan_options()
         count_text = ft.Text(t("selected_count", n=len(reg_state["sel"])))
+        paths_text = ft.Text(size=12, selectable=True)
+
+        def refresh_paths():
+            chosen = minimal(reg_state["sel"])
+            paths_text.value = (t("register_targets") + "\n" + "\n".join(chosen)) if chosen else t("none_selected")
 
         def changed():
             count_text.value = t("selected_count", n=len(reg_state["sel"]))
+            refresh_paths()
             page.update()
 
         tree = FolderTreeView(roots, lambda p: list_child_dirs(p, opts), reg_state, changed,
@@ -1211,17 +1224,19 @@ def main(page: ft.Page):
         def hidden_changed(e):
             cfg.include_hidden = bool(e.control.value)
             cfg.save(cfg_path)
+            s_hidden.value = cfg.include_hidden
             build_registration()
 
         def appdata_changed(e):
             cfg.exclude_appdata = bool(e.control.value)
             cfg.save(cfg_path)
+            s_appdata.value = cfg.exclude_appdata
             build_registration()
 
         def register_tree(_):
             paths = minimal(reg_state["sel"])
             if not paths:
-                snack(t("no_folder_selected"))
+                snack(t("no_folder_selected"), error=True)
                 return
             ids = []
             for p in paths:
@@ -1233,6 +1248,7 @@ def main(page: ft.Page):
             refresh_all()
             start_scan(ids)
 
+        refresh_paths()
         return ft.Column([
             ft.Text(t("tree_help"), size=12, color=GREY),
             ft.Container(height=340, border=card_border(), border_radius=8, padding=6, content=tree.container),
@@ -1240,6 +1256,7 @@ def main(page: ft.Page):
                     ft.Switch(label=t("include_hidden"), value=cfg.include_hidden, on_change=hidden_changed),
                     ft.Switch(label=t("exclude_appdata"), value=cfg.exclude_appdata, on_change=appdata_changed)],
                    wrap=True),
+            paths_text,
             ft.ElevatedButton(t("register_selected"), icon=ft.Icons.CHECK, on_click=register_tree),
         ], spacing=8)
 
@@ -1261,7 +1278,7 @@ def main(page: ft.Page):
         def register(_):
             target = db.device(reg_state["device"]) if reg_state["device"] else None
             if target is None:
-                snack(t("invalid_input"))
+                snack(t("invalid_input"), error=True)
                 return
             # 同じデバイスに同じ名前の場所があれば番号を付ける
             base, name, n = target["name"], target["name"], 2
@@ -1337,14 +1354,9 @@ def main(page: ft.Page):
 
         ask_text(t("rename"), t("tag_name"), tg["name"], do)
 
-    def delete_tag(tg):
-        def do():
-            db.delete_tag(tg["id"])
-            show_tabs()
-            refresh_all()
-            snack(t("tag_deleted"))
-
-        confirm_page(t("confirm"), t("tag_delete_confirm", name=tg["name"], n=tg["n"]), t("delete"), do)
+    def delete_tag(tid):
+        db.delete_tag(tid)
+        refresh_all()
 
     def refresh_tags():
         rows = db.all_tags()
@@ -1357,7 +1369,7 @@ def main(page: ft.Page):
                 ft.IconButton(icon=ft.Icons.EDIT, tooltip=t("rename"),
                               on_click=lambda _, g=tg: rename_tag(g)),
                 ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, tooltip=t("delete"),
-                              on_click=lambda _, g=tg: delete_tag(g)),
+                              on_click=lambda _, i=tg["id"]: delete_tag(i)),
             ]) for tg in rows
         ] or [ft.Text(t("no_tags"))]
 
@@ -1378,34 +1390,33 @@ def main(page: ft.Page):
     page.overlay.append(file_picker)
 
     def export_all_data(_=None):
+        data = transfer.export_all(db)
+
         def write(path):
             if not path.lower().endswith(".json"):
                 path += ".json"
-
-            def work():
-                data = transfer.export_all(db)
+            try:
                 with open(path, "w", encoding="utf-8") as fh:
                     json.dump(data, fh, ensure_ascii=False)
-                return t("export_done", n=len(data["files"]), path=path)
-
-            run_bg(work, t("exporting"))
+                snack(t("export_done", n=len(data["files"]), path=path))
+            except OSError as ex:
+                snack(t("op_failed", ex=ex), error=True)
 
         save_callback["fn"] = write
         save_picker.save_file(file_name="filehub-export.json")
 
     def do_import(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            counts = transfer.import_all(db, data, CUR_FP, here_id)
+        except Exception as ex:  # noqa: BLE001 - 読めない・違うファイルなどを分かりやすく伝える
+            show_tabs()
+            snack(t("import_failed", ex=ex), error=True)
+            return
         show_tabs()
-
-        def work():
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    data = json.load(fh)
-                counts = transfer.import_all(db, data, CUR_FP, here_id)
-            except Exception as ex:  # noqa: BLE001 - 読めない・違うファイルなどを分かりやすく伝える
-                raise ValueError(t("import_failed", ex=ex)) from ex
-            return t("import_done", **counts)
-
-        run_bg(work, t("importing"))
+        refresh_all()
+        snack(t("import_done", **counts))
 
     def import_data(_=None):
         def got(path):
@@ -1414,6 +1425,12 @@ def main(page: ft.Page):
 
         file_callback["fn"] = got
         file_picker.pick_files(dialog_title=t("import_pick"), allowed_extensions=["json"])
+
+    def open_data_folder(_=None):
+        try:
+            open_path(ddir)
+        except OSError as ex:
+            snack(t("op_failed", ex=ex), error=True)
 
     # ---------- 設定 ----------
     s_lang = ft.Dropdown(label=t("set_language"), value=cfg.language, width=200, options=[
@@ -1429,7 +1446,7 @@ def main(page: ft.Page):
         try:
             preview_mb = min(1024, max(1, int(s_preview.value or 100)))
         except ValueError:
-            snack(t("invalid_input"))
+            snack(t("invalid_input"), error=True)
             return
         lang_changed = (s_lang.value or "en") != cfg.language
         new_lang = s_lang.value or "en"
@@ -1453,6 +1470,9 @@ def main(page: ft.Page):
         snack(t("removed_missing", n=n))
 
     def clear_index(_):
+        if scan_state["cancel"] is not None:
+            snack(t("scan_running"), error=True)
+            return
         def do():
             db.clear_index()
             selected.clear()
@@ -1505,6 +1525,7 @@ def main(page: ft.Page):
         ft.Row([
             ft.ElevatedButton(t("remove_missing"), icon=ft.Icons.DELETE_SWEEP, on_click=remove_missing),
             ft.ElevatedButton(t("clear_index"), icon=ft.Icons.CLEAR_ALL, on_click=clear_index),
+            ft.ElevatedButton(t("open_data_folder"), icon=ft.Icons.FOLDER_OPEN, on_click=open_data_folder),
             ft.ElevatedButton(t("purge_app_files"), icon=ft.Icons.CLEANING_SERVICES,
                               on_click=lambda _: run_bg(purge_work, t("purging"))),
             ft.ElevatedButton(t("export_data"), icon=ft.Icons.UPLOAD, on_click=export_all_data),
@@ -1524,10 +1545,8 @@ def main(page: ft.Page):
     def refresh_all():
         refresh_locations()
         refresh_tags()
-        prune_filters()
         update_filter_label()
-        if results.controls:
-            reload_results()
+        run_search()
         page.update()
 
     tabs = ft.Tabs(selected_index=0, expand=True, tabs=[
@@ -1548,7 +1567,7 @@ def main(page: ft.Page):
     refresh_all()
     first_launch = not cfg.initial_scan_done
     # 整理の結果は、初回起動のときだけ表示する（手動実行は別途表示される）
-    run_bg(purge_work, show=first_launch)
+    run_bg(lambda: purge_work(False), show=first_launch)
     if first_launch:
         cfg.initial_scan_done = True
         cfg.save(cfg_path)

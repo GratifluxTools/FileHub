@@ -28,9 +28,11 @@ def external_roots():
     roots = []
     if system == "Windows":
         sys_drive = system_drive()
-        for letter in string.ascii_uppercase:
+        # ドライブの種類を先に見る（切断されたネットワークドライブに触ると固まるため）
+        # 2 = リムーバブル（USB など）、3 = 内蔵（固定）のドライブだけを対象にする
+        for letter, dtype in _windows_drive_types():
             drive = f"{letter}:"
-            if drive == sys_drive:
+            if drive == sys_drive or dtype not in (2, 3):
                 continue
             root = drive + "\\"
             if os.path.isdir(root):
@@ -38,10 +40,30 @@ def external_roots():
     elif system == "Darwin":
         roots = [p for p in _children("/Volumes") if os.path.isdir(p)]
     else:
-        user = os.environ.get("USER") or ""
-        for base in (os.path.join("/media", user), os.path.join("/run/media", user), "/mnt"):
+        import getpass
+        try:
+            user = getpass.getuser()
+        except Exception:  # noqa: BLE001 - 取れない環境では /mnt だけを見る
+            user = ""
+        bases = [os.path.join("/media", user), os.path.join("/run/media", user), "/mnt"] if user else ["/mnt"]
+        for base in bases:
             roots += [p for p in _children(base) if os.path.isdir(p)]
     return roots
+
+
+def _windows_drive_types():
+    """(ドライブ文字, 種類) のリスト。GetLogicalDrives / GetDriveTypeW を使う（ディスクには触れない）。"""
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        mask = k32.GetLogicalDrives()
+        out = []
+        for i, letter in enumerate(string.ascii_uppercase):
+            if mask & (1 << i):
+                out.append((letter, k32.GetDriveTypeW(f"{letter}:\\")))
+        return out
+    except Exception:  # noqa: BLE001 - 取れなければ従来の方法（存在確認）にする
+        return [(letter, 3) for letter in string.ascii_uppercase]
 
 
 def is_allowed_root(path: str) -> bool:

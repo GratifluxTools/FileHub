@@ -4,7 +4,6 @@ HEIC は pillow-heif が入っている場合のみ表示できる（無けれ�
 """
 import hashlib
 import os
-import shutil
 
 from PIL import Image, ImageOps
 
@@ -23,39 +22,42 @@ def _ensure_heif():
         _heif_ready = True
 
 
-PREVIEW_COPY_MAX = 50 * 1024 * 1024  # これより大きい画像はキャッシュへ複製せず、元のファイルを表示する
-
-
 def preview_path(path, cache_dir):
-    """表示に使うファイルのパスを返す。HEIC は PNG に変換し、それ以外も複製してキャッシュする。
-
-    同じパスのまま画像を上書きすると表示側のキャッシュが古い画像を出し続けるため、
-    ファイルの更新時刻とサイズを名前に入れ、版が変わったら別のファイルとして作り直す。
-    """
-    st = os.stat(path)
-    is_heic = path.lower().endswith(".heic")
-    if not is_heic and st.st_size > PREVIEW_COPY_MAX:
+    """表示に使うファイルのパスを返す。HEIC は PNG に変換してキャッシュする。"""
+    if not path.lower().endswith(".heic"):
         return path
+    _ensure_heif()
     os.makedirs(cache_dir, exist_ok=True)
-    stem = hashlib.md5(path.encode("utf-8")).hexdigest()
-    ext = ".png" if is_heic else (os.path.splitext(path)[1].lower() or ".img")
-    out = os.path.join(cache_dir, f"{stem}-{st.st_mtime_ns}-{st.st_size}{ext}")
-    if os.path.exists(out):
-        return out
-    # 同じ画像の古い版は消す
-    for name in os.listdir(cache_dir):
-        if name.startswith(stem + "-"):
-            try:
-                os.remove(os.path.join(cache_dir, name))
-            except OSError:
-                pass
-    if is_heic:
-        _ensure_heif()
+    key = hashlib.md5(f"{path}|{os.path.getmtime(path)}".encode("utf-8")).hexdigest()
+    out = os.path.join(cache_dir, key + ".png")
+    if not os.path.exists(out):
         with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im)  # スマホ写真の向き（EXIF）を反映
             im.convert("RGBA").save(out, "PNG")
-    else:
-        shutil.copyfile(path, out)
+        _prune_cache(cache_dir)
     return out
+
+
+CACHE_LIMIT = 200 * 1024 * 1024
+
+
+def _prune_cache(cache_dir, limit=CACHE_LIMIT):
+    """変換したプレビューが増えすぎないよう、古いものから消す（USB の容量を圧迫しないため）。"""
+    files = []
+    for name in os.listdir(cache_dir):
+        p = os.path.join(cache_dir, name)
+        if os.path.isfile(p):
+            st = os.stat(p)
+            files.append((st.st_mtime, st.st_size, p))
+    total = sum(size for _m, size, _p in files)
+    for _m, size, p in sorted(files):
+        if total <= limit:
+            break
+        try:
+            os.remove(p)
+            total -= size
+        except OSError:
+            pass
 
 
 def apply_op(src, dst, op, max_side=None):
@@ -66,6 +68,7 @@ def apply_op(src, dst, op, max_side=None):
         raise ValueError(f"cannot save as .{ext}")
     with Image.open(src) as im:
         im.load()
+        im = ImageOps.exif_transpose(im)  # 向きを直してから加工する（縦向きの写真が横に倒れないように）
         if op == "rot_cw":
             out = im.rotate(-90, expand=True)
         elif op == "rot_ccw":

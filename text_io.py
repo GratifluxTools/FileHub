@@ -11,12 +11,28 @@ MAX_PREVIEW_CHARS = 20000
 BOM = b"\xef\xbb\xbf"
 
 
+LOSSY = "lossy"  # 文字コードが特定できず、置き換え文字で読んだ（編集・保存はさせない）
+
+
+def _looks_like_text(text):
+    """NUL や制御文字が多いものはテキストではない（バイナリを文字コードの誤判定で通さないため）。"""
+    if "\x00" in text:
+        return False
+    bad = sum(1 for ch in text if (ch < " " and ch not in "\t\r\n\f\v\x1b") or ch == "\x7f")
+    return bad <= max(2, len(text) // 100)
+
+
 def decode_bytes(raw, truncated):
     """バイト列を文字列にする。戻り値は (文字列, 使った文字コード名)。
 
     UTF-8 を優先し、ダメなら日本語の Shift_JIS（cp932）や EUC-JP を試す。
     途中で切った場合は、末尾の不完全な文字を取り除いてから判定する。
     """
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16"), "utf-16"  # Windows のメモ帳などの UTF-16（BOM 付き）
+        except UnicodeDecodeError:
+            pass
     if raw.startswith(BOM):
         try:
             return raw.decode("utf-8-sig"), "utf-8-sig"
@@ -25,15 +41,20 @@ def decode_bytes(raw, truncated):
     for enc in ("utf-8", "cp932", "euc_jp"):
         if not truncated:
             try:
-                return raw.decode(enc), enc
+                text = raw.decode(enc)
             except UnicodeDecodeError:
                 continue
+            if _looks_like_text(text):
+                return text, enc
+            continue
         for cut in range(4):
             try:
-                return raw[:len(raw) - cut].decode(enc), enc
+                text = raw[:len(raw) - cut].decode(enc)
             except UnicodeDecodeError:
                 continue
-    return raw.decode("utf-8", errors="replace"), "utf-8"
+            if _looks_like_text(text):
+                return text, enc
+    return raw.decode("utf-8", errors="replace"), LOSSY
 
 
 def read_text(path, limit_bytes):
@@ -47,10 +68,22 @@ def read_text(path, limit_bytes):
 
 
 def write_text(path, text, enc):
-    """元の文字コードで書き戻す。変換できない文字がある場合は UnicodeEncodeError になる。"""
+    """元の文字コードで書き戻す。変換できない文字がある場合は UnicodeEncodeError になる。
+    置き換え文字で読んだファイル（LOSSY）は、元の内容を壊すので保存を拒否する。"""
+    if enc == LOSSY:
+        raise ValueError("this file's encoding could not be detected; it is read-only")
     data = text.encode(enc)
     with open(path, "wb") as fh:
         fh.write(data)
+
+
+def uses_crlf(path, limit=65536):
+    """改行が CRLF（Windows 形式）かどうか。保存時に同じ改行へ戻すために使う。UTF-16 も見る。"""
+    with open(path, "rb") as fh:
+        data = fh.read(limit)
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return b"\r\x00\n\x00" in data or b"\x00\r\x00\n" in data
+    return b"\r\n" in data
 
 
 def _natural_key(name):
@@ -138,8 +171,10 @@ def _pdf_text(path, max_pages=20):
 def _rtf_text(path):
     with open(path, "rb") as fh:
         s = fh.read().decode("latin-1")
-    s = re.sub(r"\\'([0-9a-fA-F]{2})",
-               lambda m: bytes.fromhex(m.group(1)).decode("cp932", errors="replace"), s)
+    # 日本語（Shift_JIS）は 2 バイトで 1 文字。連続する \'xx をまとめてから復号する
+    s = re.sub(r"((?:\\'[0-9a-fA-F]{2})+)",
+               lambda m: bytes.fromhex("".join(re.findall(r"[0-9a-fA-F]{2}", m.group(1))))
+               .decode("cp932", errors="replace"), s)
     s = re.sub(r"\\par[d]?\b", "\n", s)
     s = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", s)
     s = re.sub(r"[{}]", "", s)

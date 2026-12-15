@@ -182,8 +182,7 @@ GitHub の Releases（または Actions の成果物）から、次のどれか�
 | | psd・ai | 「開く」で外部アプリ | |
 | 音声 | mp3・flac・m4a・ogg | 情報の登録・**タグの書き換え** | |
 | | wav・aac | 情報の登録（索引のみ） | |
-| 動画 | mp4・mov・m4v | 情報の登録・**タグの書き換え** | 再生は外部アプリ |
-| | avi・mkv・webm・wmv | 情報の登録（索引のみ） | 再生は外部アプリ |
+| 動画 | mp4・mov・avi・mkv・webm・wmv | 情報の登録（索引のみ） | 再生は外部アプリ |
 | 圧縮 | zip・tar・tar.gz・gz・7z | 中身の表示・**展開**・圧縮（zip） | 7z は py7zr が必要 |
 | | rar | 中身の表示・展開 | unrar 本体と rarfile が必要（後述） |
 | プログラム | exe・msi・app・dmg・apk・ipa | 「開く」・情報 | |
@@ -204,7 +203,7 @@ GitHub の Releases（または Actions の成果物）から、次のどれか�
 ### 制限事項
 - **編集できるのはテキスト系の形式だけ**です。Word・Excel・PDF などは中身の表示までです（編集は既定のアプリで）。
 - 音声・動画の**再生機能はありません**（既定のアプリで開きます）。
-- **Google Drive for desktop の仮想ドライブ**（`G:` など）は、ホームフォルダの外にあるため登録できません。
+- **ネットワークドライブ（NAS など）と光学ドライブは対象外**です。Google Drive for desktop の仮想ドライブ（`G:` など）は、ドライブの種類によっては対象になり、クラウドからの大量の読み込みが起きるおそれがあります。同期フォルダ（ホームフォルダの中）の利用をおすすめします。
   Google Drive の**同期フォルダ**（ホーム内にできるもの）を登録してください。
 - 欠落の検知は**スキャンしたときだけ**行います（常時監視はしていません）。
 - **RAR** を扱うには、rarfile に加えて、システムに **unrar**（または unar など）が必要です。無い場合は「中身の表示」でエラーになります。
@@ -327,7 +326,7 @@ Any extension can be registered; unlisted ones are grouped as "Other". The full 
 ### Limitations
 - Only plain-text formats can be edited inside the app; Office, PDF and RTF files are read-only previews.
 - No built-in audio or video playback (files open in the default app).
-- Google Drive for desktop's virtual drive (e.g. `G:`) is outside the home folder and cannot be indexed; use the sync folder inside your home folder.
+- **Network drives (such as a NAS) and optical drives are not offered.** Google Drive for desktop's virtual drive (e.g. `G:`) may be offered depending on its drive type, which can trigger large cloud downloads; the sync folder inside your home folder is recommended.
 - Missing files are detected during scans only.
 - RAR needs the **unrar** tool installed on the system.
 - HEIC preview depends on pillow-heif.
@@ -349,4 +348,4 @@ Any extension can be registered; unlisted ones are grouped as "Other". The full 
 
 ## License
 
-This project is released under the MIT License. See the [LICENSE](LICENSE) file.
+Not specified yet. Add a LICENSE file before publishing.

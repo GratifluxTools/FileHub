@@ -37,6 +37,21 @@ def _kind(path):
     raise ArchiveError("unsupported archive format")
 
 
+def _zip_name(info):
+    """zip の名前。UTF-8 フラグが無い zip は、Windows 標準などの Shift_JIS（CP932）で書かれていることがあるので直す。"""
+    name = info.filename
+    if not (info.flag_bits & 0x800):
+        try:
+            name = info.filename.encode("cp437").decode("cp932")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return name
+
+
+def _gz_name(path):
+    return os.path.basename(path)[:-3] or "extracted"
+
+
 def _safe_target(dest, name):
     target = os.path.normpath(os.path.join(dest, name))
     base = norm(dest).rstrip(os.sep)
@@ -49,7 +64,7 @@ def list_archive(path, limit=2000):
     kind = _kind(path)
     if kind == "zip":
         with zipfile.ZipFile(path) as z:
-            return z.namelist()[:limit]
+            return [_zip_name(i) for i in z.infolist()][:limit]
     if kind == "tar":
         with tarfile.open(path, "r:*") as tf:
             return [m.name for m in tf.getmembers()][:limit]
@@ -61,7 +76,7 @@ def list_archive(path, limit=2000):
         rarfile = _require("rarfile")
         with rarfile.RarFile(path) as rf:
             return rf.namelist()[:limit]
-    return [os.path.basename(path)[:-3]]
+    return [_gz_name(path)]
 
 
 def extract_archive(path, dest):
@@ -72,7 +87,7 @@ def extract_archive(path, dest):
     if kind == "zip":
         with zipfile.ZipFile(path) as z:
             for info in z.infolist():
-                target = _safe_target(dest, info.filename)
+                target = _safe_target(dest, _zip_name(info))
                 if info.is_dir():
                     os.makedirs(target, exist_ok=True)
                     continue
@@ -99,7 +114,7 @@ def extract_archive(path, dest):
                     shutil.copyfileobj(src, out)
                 count += 1
     elif kind == "gz":
-        target = _safe_target(dest, os.path.basename(path)[:-3])
+        target = _safe_target(dest, _gz_name(path))
         with gzip.open(path, "rb") as src, open(target, "wb") as out:
             shutil.copyfileobj(src, out)
         count = 1

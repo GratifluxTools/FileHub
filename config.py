@@ -32,6 +32,16 @@ def data_dir() -> str:
     return base
 
 
+def default_language() -> str:
+    """初回（設定ファイルが無いとき）の言語。日本語の環境なら日本語。"""
+    import locale
+    try:
+        loc = locale.getlocale()[0] or os.environ.get("LANG", "") or ""
+    except (ValueError, TypeError):
+        loc = os.environ.get("LANG", "") or ""
+    return "ja" if loc.lower().startswith("ja") else "en"
+
+
 @dataclass
 class Config:
     language: str = "en"
@@ -48,7 +58,7 @@ class Config:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError):
-            return cls()
+            return cls(language=default_language())
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in names})
 

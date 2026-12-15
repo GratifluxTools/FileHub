@@ -61,6 +61,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.29.2"  # arm64 と同じ版に揃える（flet 0.28.3 と組み合わせるため）
 
       # flet build は ~/flutter/<version> に Flutter を入れるが、公式の Linux 配布物は x64 のみで
       # Dart SDK が x64 になってしまう。そのため arm64 では git から同じバージョンを取得して先に置く。

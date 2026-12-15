@@ -27,7 +27,8 @@ SYSTEM_FILE_NAMES = {
     "thumbs.db", "desktop.ini", "ntuser.dat", "pagefile.sys", "hiberfil.sys", "swapfile.sys",
 }
 CLOUD_HINTS = ("google drive", "googledrive", "onedrive", "dropbox", "icloud drive", "mydrive")
-DEFAULT_FOLDER_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
+DEFAULT_FOLDER_NAMES = ("Desktop", "デスクトップ", "Documents", "ドキュメント", "Downloads", "ダウンロード",
+                        "Pictures", "ピクチャ", "Music", "ミュージック", "Videos", "ビデオ")
 BATCH_SIZE = 500
 
 
@@ -47,10 +48,14 @@ def detect_kind(path: str) -> str:
 def detect_default_folders(home: str):
     """初回スキャンで候補に出す、ホーム直下のよく使うフォルダ。"""
     found = []
-    for name in DEFAULT_FOLDER_NAMES:
-        p = os.path.join(home, name)
-        if os.path.isdir(p):
-            found.append({"name": name, "path": p, "kind": "local"})
+    seen = set()
+    # ホーム直下に加えて、OneDrive のバックアップ先（OneDrive\\Desktop など）も見る
+    for base in (home, os.path.join(home, "OneDrive")):
+        for name in DEFAULT_FOLDER_NAMES:
+            p = os.path.join(base, name)
+            if os.path.isdir(p) and norm(p) not in seen:
+                seen.add(norm(p))
+                found.append({"name": name, "path": p, "kind": "local"})
     try:
         entries = sorted(os.listdir(home))
     except OSError:

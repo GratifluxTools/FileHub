@@ -5,6 +5,7 @@
 - 同じ名前・種類・アカウントのデバイス、同じフォルダ（同じ根）の場所は、既存のものを使う。
 - 同じ場所のファイルは、タグ・メモ・リンクを足し合わせる（メモが空なら既存のものを残す）。
 """
+import json
 import time
 
 FORMAT = "filehub-export"
@@ -29,7 +30,24 @@ def export_all(db) -> dict:
         }
 
 
+def _media_or_empty(text):
+    """中身がすべて空の media 情報は「なし」として扱う（インポート先の値を空で上書きしないため）。"""
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return "{}"
+    if not isinstance(data, dict) or not any(str(v).strip() for v in data.values()):
+        return "{}"
+    return text
+
+
 def import_all(db, data: dict, here_fingerprint: str, here_device_id: int) -> dict:
+    """1つのトランザクションで読み込む（途中で失敗したら何も変わらない）。"""
+    with db.transaction():
+        return _import_all(db, data, here_fingerprint, here_device_id)
+
+
+def _import_all(db, data: dict, here_fingerprint: str, here_device_id: int) -> dict:
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("this file is not a File Hub export")
     counts = {"devices": 0, "locations": 0, "files": 0, "tags": 0, "links": 0}
@@ -68,6 +86,7 @@ def import_all(db, data: dict, here_fingerprint: str, here_device_id: int) -> di
         lid = loc_map.get(f["location_id"])
         if lid is None:
             continue
+        f = dict(f, media=_media_or_empty(f.get("media")))
         fid = db.merge_file(lid, f)
         file_map[f["id"]] = fid
         counts["files"] += 1

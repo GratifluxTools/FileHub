@@ -16,7 +16,8 @@ def open_path(path: str) -> None:
 def reveal(path: str) -> None:
     """ファイルの場所（フォルダ）を開く。Windows ではファイルを選択した状態で開く。"""
     if sys.platform == "win32":
-        subprocess.Popen(["explorer", f"/select,{os.path.normpath(path)}"])
+        # 引用符で囲んだ文字列で渡す（パスにカンマが入っていても選択できるように）
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", path])
     else:

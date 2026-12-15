@@ -443,7 +443,8 @@ def test_ui_interactions_search_detail_tags_memo(env):
     assert memo
     memo[-1].value = "会議メモ"
     # 画面の「保存」ボタンはテキスト編集用とメモ用の2つ。どちらを押しても中身は同じ
-    for save_btn in [c for c in _walk(body) if isinstance(c, ft.ElevatedButton) and c.text == app.t("save")]:
+    for save_btn in [c for c in _walk(body) if isinstance(c, ft.ElevatedButton)
+                     and c.text in (app.t("save_text"), app.t("save_memo"))]:
         save_btn.on_click(None)
     assert db.search({"text": "会議"})[0]["name"] == "notes_2025.txt"
 
@@ -1202,3 +1203,53 @@ def test_cleanup_notice_only_on_first_launch(env):
     # 初回起動では、整理の結果を表示する
     root = start(False)
     assert (root.controls[1].value or "").startswith(app.t("purged", n=0)[:10])
+
+
+# ---------- 今回の修正（レビューを元にした改善） ----------
+def test_text_reading_utf16_crlf_binary_and_rtf_japanese(env):
+    import text_io
+    from text_io import LOSSY
+    d = env["tmp"]
+    u16 = d / "u16.txt"
+    u16.write_bytes("こんにちは\r\n2行目".encode("utf-16"))
+    text, enc, _ = text_io.read_text(str(u16), 1024)
+    assert enc == "utf-16" and text.startswith("こんにちは") and text_io.uses_crlf(str(u16))
+    bin_ = d / "bin.dat"
+    bin_.write_bytes(b"\xff\x00\xff")
+    assert text_io.read_text(str(bin_), 1024)[1] == LOSSY
+    with pytest.raises(ValueError):  # 読み違いのファイルは保存させない
+        text_io.write_text(str(bin_), "x", LOSSY)
+    rtf = d / "ja.rtf"
+    rtf.write_bytes(rb"{\rtf1\ansi \'82\'a0\'82\'a2 end\par}")
+    assert "あい" in text_io._rtf_text(str(rtf))
+
+
+def test_shallow_cleanup_does_not_read_json_contents(env):
+    from app_files import find_app_records
+    (env["home"] / "Downloads").mkdir(exist_ok=True)
+    exp = env["home"] / "Downloads" / "any.json"
+    exp.write_text('{"format": "filehub-export", "version": 1}', encoding="utf-8")
+    rows = [{"id": 1, "root": str(env["home"] / "Downloads"), "mode": "scan",
+             "relpath": "any.json", "name": "any.json", "ext": "json"}]
+    assert find_app_records(rows, deep=False) == []   # 起動時の軽い確認では中身を読まない
+    assert find_app_records(rows, deep=True) == [1]   # 手動の整理では中身も見る
+
+
+def test_default_folders_include_japanese_names_and_onedrive(env):
+    from scanner import detect_default_folders
+    home = env["home"]
+    (home / "デスクトップ").mkdir()
+    (home / "OneDrive" / "Documents").mkdir(parents=True)
+    names = {(f["name"], os.path.basename(os.path.dirname(f["path"]))) for f in detect_default_folders(str(home))}
+    assert ("デスクトップ", "home") in names
+    assert ("Documents", "OneDrive") in names
+
+
+def test_first_language_follows_the_os_locale(monkeypatch):
+    import locale
+    import config
+    monkeypatch.setattr(locale, "getlocale", lambda: ("ja_JP", "UTF-8"))
+    assert config.default_language() == "ja"
+    monkeypatch.setattr(locale, "getlocale", lambda: ("en_US", "UTF-8"))
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    assert config.default_language() == "en"
